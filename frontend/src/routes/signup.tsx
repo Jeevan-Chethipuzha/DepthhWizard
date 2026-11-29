@@ -137,8 +137,8 @@ function Signup() {
                   name="password"
                   type={show ? "text" : "password"}
                   required
-                  minLength={1}
-                  placeholder="Create a password"
+                  minLength={6}
+                 placeholder="At least 6 characters"
                   className="h-12 w-full rounded-md border border-border bg-card px-4 pr-12 text-sm outline-none focus:border-primary"
                 />
                 <Button

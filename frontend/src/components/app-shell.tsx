@@ -1,12 +1,15 @@
 import { Link, useRouterState } from "@tanstack/react-router";
 import { useState } from "react";
-import { ArrowUpRight, ChartNoAxesCombined, ChevronDown, CircleHelp, FolderClock, LayoutDashboard, Menu, Mountain, Plus, ScanLine, X } from "lucide-react";
+import { ArrowUpRight, Box, ChartNoAxesCombined, ChevronDown, CircleHelp, FolderClock, Layers3, LayoutDashboard, Map as MapIcon, Menu, Mountain, Plus, ScanLine, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 
 const nav = [
   { to: "/dashboard", label: "Overview", icon: LayoutDashboard },
   { to: "/upload", label: "New analysis", icon: ScanLine },
-  { to: "/history", label: "Projects", icon: FolderClock },
+   { to: "/history", label: "Projects", icon: FolderClock },
+  { to: "/map", label: "Map", icon: MapIcon },
+  { to: "/depth", label: "Depth estimation", icon: Layers3 },
+  { to: "/flythrough", label: "3D flythrough", icon: Box },
 ];
 
 export function Brand({ light = false }: { light?: boolean }) {

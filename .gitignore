@@ -28,3 +28,4 @@ backend/auth/uploads/*
 
 # Python virtual environments
 .venv312/
+.venv/

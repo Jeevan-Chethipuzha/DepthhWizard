@@ -1,44 +1,89 @@
-import os
+from pathlib import Path
 
-import cv2
 import numpy as np
+import cv2
+import torch
+from PIL import Image
+from transformers import AutoImageProcessor, AutoModelForDepthEstimation
 
-RESULT_DIR = "results"
-os.makedirs(RESULT_DIR, exist_ok=True)
+
+MODEL_ID = "depth-anything/Depth-Anything-V2-Small-hf"
+
+BASE_DIR = Path(__file__).resolve().parents[1]
+OUTPUT_DIR = BASE_DIR / "results"
+OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+
+_processor = None
+_model = None
+_device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+
+def load_model():
+    global _processor, _model
+
+    if _model is None:
+        _processor = AutoImageProcessor.from_pretrained(MODEL_ID)
+        _model = AutoModelForDepthEstimation.from_pretrained(MODEL_ID)
+        _model.to(_device)
+        _model.eval()
+
+    return _processor, _model
 
 
 def generate_depth_map(image_path: str, result_id: int) -> str:
-    """
-    College-project baseline depth estimator.
+    source_path = Path(image_path)
 
-    It creates a normalized grayscale depth map from image luminance.
-    This function is intentionally isolated so it can later be replaced
-    with Depth Anything / MiDaS / another pretrained model.
-    """
-    image = cv2.imread(image_path)
+    if not source_path.is_file():
+        raise FileNotFoundError("Uploaded image does not exist.")
 
-    if image is None:
-        raise ValueError("Unable to read input image.")
+    with Image.open(source_path) as original:
+        image = original.convert("RGB")
+        original_width, original_height = image.size
 
-    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+        # Limit inference size to reduce CPU memory use.
+        image.thumbnail((1024, 1024), Image.Resampling.LANCZOS)
 
-    # Mild blur reduces noise before normalization.
-    gray = cv2.GaussianBlur(gray, (5, 5), 0)
+    processor, model = load_model()
 
-    depth = cv2.normalize(
-        gray,
-        None,
-        0,
-        255,
-        cv2.NORM_MINMAX,
-    ).astype(np.uint8)
+    inputs = processor(images=image, return_tensors="pt")
+    inputs = {
+        key: value.to(_device)
+        for key, value in inputs.items()
+    }
 
-    output_path = os.path.join(
-        RESULT_DIR,
-        f"depth_{result_id}.png",
-    )
+    with torch.inference_mode():
+        outputs = model(**inputs)
+        predicted_depth = outputs.predicted_depth
 
-    if not cv2.imwrite(output_path, depth):
-        raise ValueError("Failed to save depth map.")
+        depth = torch.nn.functional.interpolate(
+            predicted_depth.unsqueeze(1),
+            size=(original_height, original_width),
+            mode="bicubic",
+            align_corners=False,
+        ).squeeze().cpu().numpy()
 
-    return output_path
+    if not np.isfinite(depth).all():
+        raise ValueError("The AI model produced invalid depth values.")
+
+    low = float(np.percentile(depth, 2))
+    high = float(np.percentile(depth, 98))
+
+    if high <= low:
+        raise ValueError("The AI model could not estimate useful depth variation.")
+
+    normalized = np.clip((depth - low) / (high - low), 0.0, 1.0)
+
+    # Smooth the depth to remove the crumpled-paper noise
+    d8 = (normalized * 255).astype(np.uint8)
+    d8 = cv2.bilateralFilter(d8, 9, 40, 9)
+    d8 = cv2.bilateralFilter(d8, 9, 40, 9)
+    sigma = max(1.5, max(original_width, original_height) / 400)
+    smooth = cv2.GaussianBlur(d8.astype(np.float32) / 255.0, (0, 0), sigma)
+
+    # Save a grayscale relative-depth map for the 3D viewer.
+    depth_pixels = (np.clip(smooth, 0.0, 1.0) * 255).astype(np.uint8)
+
+    output_path = OUTPUT_DIR / f"depth_{result_id}.png"
+    Image.fromarray(depth_pixels).save(output_path)
+
+    return str(output_path)

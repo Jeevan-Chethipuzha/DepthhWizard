@@ -1,0 +1,107 @@
+
+import { createFileRoute, Link } from "@tanstack/react-router";
+import { useEffect, useState } from "react";
+import { Check, Image as ImageIcon, Mountain, AlertCircle } from "lucide-react";
+import { AppShell } from "@/components/app-shell";
+import { Button } from "@/components/ui/button";
+
+const API = "https://depthhwizard.onrender.com";
+
+export const Route = createFileRoute("/results")({
+  head: () => ({
+    meta: [{ title: "Analysis results — DepthWizard" }],
+  }),
+  component: Results,
+});
+
+function Results() {
+  const [project, setProject] = useState("Terrain Analysis");
+  const [image, setImage] = useState<string | null>(null);
+  const [resultId, setResultId] = useState<string | null>(null);
+  const [summary, setSummary] = useState<Record<string, unknown> | null>(null);
+  const [error, setError] = useState("");
+ const [videoAvailable, setVideoAvailable] = useState(true);
+const [videoBlobUrl, setVideoBlobUrl] = useState<string | null>(null);
+const token = localStorage.getItem("depthwizard_token");
+useEffect(() => {
+  if (!resultId) return;
+
+  const token = localStorage.getItem("depthwizard_token");
+  if (!token) {
+    setVideoAvailable(false);
+    return;
+  }
+
+  let objectUrl: string | null = null;
+
+  fetch(`${API}/results/${resultId}/flythrough`, {
+    headers: {
+      Authorization: `Bearer ${token}`,
+    },
+  })
+    .then(async (response) => {
+      if (!response.ok) {
+        throw new Error("Video not available");
+      }
+      return response.blob();
+    })
+    .then((blob) => {
+      objectUrl = URL.createObjectURL(blob);
+      setVideoBlobUrl(objectUrl);
+    })
+    .catch(() => setVideoAvailable(false));
+
+  return () => {
+    if (objectUrl) URL.revokeObjectURL(objectUrl);
+  };
+}, [resultId]);
+
+  useEffect(() => {
+    setProject(sessionStorage.getItem("depthwizard-project") || "Terrain Analysis");
+    setImage(sessionStorage.getItem("depthwizard-image-preview"));
+    setResultId(sessionStorage.getItem("depthwizard-result-id"));
+  }, []);
+
+  useEffect(() => {
+    if (!resultId) return;
+
+    const token = localStorage.getItem("depthwizard_token");
+    if (!token) {
+      setError("Please log in again to retrieve your analysis.");
+      return;
+    }
+
+    fetch(`${API}/geospatial/results/${resultId}/elevation-summary`, {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+      .then(async response => {
+        if (!response.ok) {
+          throw new Error("The backend summary is not available yet.");
+        }
+        return response.json();
+      })
+      .then(data => setSummary(data))
+      .catch(err => setError(err instanceof Error ? err.message : "Could not load the result."));
+  }, [resultId]);
+
+   return (
+    <AppShell
+      title="Analysis results"
+      subtitle="Review the uploaded image and the available analysis output."
+    >
+      <div className="p-6">
+        <h2 className="text-xl font-bold">{project}</h2>
+        <p>{resultId ? `Backend result ID: ${resultId}` : "No result ID was saved."}</p>
+        <Button asChild>
+          <Link to="/viewer">3D Flythrough</Link>
+        </Button>
+        <Button variant="outline" asChild>
+          <Link to="/upload">Analyze another image</Link>
+        </Button>
+        <Button variant="outline" asChild>
+          <Link to="/dashboard">Back to dashboard</Link>
+        </Button>
+      </div>
+    </AppShell>
+  );
+}
