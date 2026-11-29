@@ -15,4 +15,5 @@ numpy==2.2.1
 python-dotenv==1.0.1
 torch==2.6.0+cpu
 transformers==4.48.3
-opencv-python-headlesspsycopg2-binary
+opencv-python-headless
+psycopg2-binary
