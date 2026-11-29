@@ -1,9 +1,8 @@
 from pathlib import Path
 
 import numpy as np
-import cv2
 import torch
-from PIL import Image
+from PIL import Image, ImageFilter
 from transformers import AutoImageProcessor, AutoModelForDepthEstimation
 
 
@@ -73,15 +72,14 @@ def generate_depth_map(image_path: str, result_id: int) -> str:
 
     normalized = np.clip((depth - low) / (high - low), 0.0, 1.0)
 
-    # Smooth the depth to remove the crumpled-paper noise
-    d8 = (normalized * 255).astype(np.uint8)
-    d8 = cv2.bilateralFilter(d8, 9, 40, 9)
-    d8 = cv2.bilateralFilter(d8, 9, 40, 9)
-    sigma = max(1.5, max(original_width, original_height) / 400)
-    smooth = cv2.GaussianBlur(d8.astype(np.float32) / 255.0, (0, 0), sigma)
+        # Smooth the depth to remove the crumpled-paper noise (Pillow only)
+    depth_img = Image.fromarray((normalized * 255).astype(np.uint8))
+    depth_img = depth_img.filter(ImageFilter.MedianFilter(size=5))
+    blur_radius = max(2.0, max(original_width, original_height) / 300)
+    depth_img = depth_img.filter(ImageFilter.GaussianBlur(radius=blur_radius))
 
     # Save a grayscale relative-depth map for the 3D viewer.
-    depth_pixels = (np.clip(smooth, 0.0, 1.0) * 255).astype(np.uint8)
+    depth_pixels = np.array(depth_img)
 
     output_path = OUTPUT_DIR / f"depth_{result_id}.png"
     Image.fromarray(depth_pixels).save(output_path)
