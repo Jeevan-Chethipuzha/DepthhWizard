@@ -1,7 +1,7 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { Box, Mountain, Play } from "lucide-react";
-import { AppShell } from "@/components/app-shell";
+import { AppShell, StatLabel } from "@/components/app-shell";
 import { Button } from "@/components/ui/button";
 import { TerrainViewer } from "@/components/terrain-viewer";
 
@@ -12,25 +12,56 @@ export const Route = createFileRoute("/flythrough")({
   component: FlythroughPage,
 });
 
+async function depthToHeights(blob: Blob, width = 128): Promise<number[][]> {
+  const bitmap = await createImageBitmap(blob);
+  const height = Math.max(2, Math.round((width * bitmap.height) / bitmap.width));
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return [];
+  ctx.drawImage(bitmap, 0, 0, width, height);
+  const { data } = ctx.getImageData(0, 0, width, height);
+  const rows: number[][] = [];
+  for (let y = 0; y < height; y++) {
+    const row: number[] = [];
+    for (let x = 0; x < width; x++) row.push(data[(y * width + x) * 4] / 255);
+    rows.push(row);
+  }
+  return rows;
+}
+
 function FlythroughPage() {
+  const [exaggeration, setExaggeration] = useState(1.5);
   const [wireframe, setWireframe] = useState(false);
   const [rotate, setRotate] = useState(false);
   const [heights, setHeights] = useState<number[][]>([]);
   const [imageData, setImageData] = useState<string | null>(null);
+  const [status, setStatus] = useState("Loading depth map...");
   const [videoUrl, setVideoUrl] = useState<string | null>(null);
 
   useEffect(() => {
     setImageData(sessionStorage.getItem("depthwizard-image-preview"));
-    const imageId = Number(sessionStorage.getItem("depthwizard-image-id") || "1");
-    const resultId = Number(sessionStorage.getItem("depthwizard-result-id") || "1");
-    fetch(`${API}/terrain/generate`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ image_id: imageId, result_id: resultId }),
+    const resultId = sessionStorage.getItem("depthwizard-result-id");
+    const token = localStorage.getItem("depthwizard_token");
+    if (!resultId || !token) {
+      setStatus("No analysis found. Upload an image first.");
+      return;
+    }
+    fetch(`${API}/results/${resultId}/depth-map`, {
+      headers: { Authorization: `Bearer ${token}` },
     })
-      .then((r) => (r.ok ? r.json() : Promise.reject()))
-      .then((data) => setHeights(data.heights || []))
-      .catch(() => setHeights([]));
+      .then((r) => (r.ok ? r.blob() : Promise.reject(new Error(String(r.status)))))
+      .then((blob) => depthToHeights(blob))
+      .then((h) => {
+        setHeights(h);
+        setStatus("Using the AI depth map (relative depth, not metres).");
+      })
+      .catch((e) =>
+        setStatus(
+          `Depth map not available (error ${e instanceof Error ? e.message : "unknown"}). Showing brightness fallback.`
+        )
+      );
   }, []);
 
   useEffect(() => {
@@ -62,7 +93,7 @@ function FlythroughPage() {
           <div className="relative h-[520px] overflow-hidden rounded-lg border border-border bg-ink">
             {imageData ? (
               <TerrainViewer
-                exaggeration={1.5}
+                exaggeration={exaggeration}
                 wireframe={wireframe}
                 autoRotate={rotate}
                 heights={heights}
@@ -78,12 +109,32 @@ function FlythroughPage() {
               </div>
             )}
           </div>
-          <div className="flex flex-wrap gap-2">
-            <Button variant={!wireframe ? "default" : "outline"} size="sm" onClick={() => setWireframe(false)}>Surface</Button>
-            <Button variant={wireframe ? "default" : "outline"} size="sm" onClick={() => setWireframe(true)}>Wireframe</Button>
-            <Button variant={rotate ? "default" : "outline"} size="sm" onClick={() => setRotate(!rotate)}>
-              <Play size={15} /> {rotate ? "Pause rotation" : "Auto rotate"}
-            </Button>
+
+          <div className="space-y-4 border border-border bg-card p-4">
+            <div>
+              <div className="flex items-center justify-between">
+                <StatLabel>Vertical exaggeration</StatLabel>
+                <span className="font-display text-sm font-bold text-primary">{exaggeration.toFixed(1)}×</span>
+              </div>
+              <input
+                type="range"
+                min="0.2"
+                max="6"
+                step="0.1"
+                value={exaggeration}
+                onChange={(e) => setExaggeration(Number(e.target.value))}
+                className="mt-2 w-full accent-primary"
+                aria-label="Vertical exaggeration"
+              />
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <Button variant={!wireframe ? "default" : "outline"} size="sm" onClick={() => setWireframe(false)}>Surface</Button>
+              <Button variant={wireframe ? "default" : "outline"} size="sm" onClick={() => setWireframe(true)}>Wireframe</Button>
+              <Button variant={rotate ? "default" : "outline"} size="sm" onClick={() => setRotate(!rotate)}>
+                <Play size={15} /> {rotate ? "Pause rotation" : "Auto rotate"}
+              </Button>
+            </div>
+            <p className="text-sm text-muted-foreground">{status}</p>
           </div>
         </section>
 
