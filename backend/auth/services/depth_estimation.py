@@ -1,32 +1,49 @@
+import os
+import tempfile
+import threading
+import urllib.request
 from pathlib import Path
 
 import numpy as np
-import torch
 from PIL import Image, ImageFilter
-from transformers import AutoImageProcessor, AutoModelForDepthEstimation
 
-
-MODEL_ID = "depth-anything/Depth-Anything-V2-Small-hf"
+MODEL_URL = (
+    "https://huggingface.co/onnx-community/depth-anything-v2-small/"
+    "resolve/main/onnx/model_quantized.onnx"
+)
+MODEL_PATH = Path(tempfile.gettempdir()) / "depth_anything_v2_small_q.onnx"
+INPUT_SIZE = 518
+MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
+STD = np.array([0.229, 0.224, 0.225], dtype=np.float32)
 
 BASE_DIR = Path(__file__).resolve().parents[1]
 OUTPUT_DIR = BASE_DIR / "results"
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
-_processor = None
-_model = None
-_device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+_session = None
+_lock = threading.Lock()
 
 
-def load_model():
-    global _processor, _model
+def _get_session():
+    global _session
+    with _lock:
+        if _session is None:
+            import onnxruntime as ort
 
-    if _model is None:
-        _processor = AutoImageProcessor.from_pretrained(MODEL_ID)
-        _model = AutoModelForDepthEstimation.from_pretrained(MODEL_ID)
-        _model.to(_device)
-        _model.eval()
+            if not MODEL_PATH.exists() or MODEL_PATH.stat().st_size < 1_000_000:
+                part = MODEL_PATH.with_suffix(".part")
+                urllib.request.urlretrieve(MODEL_URL, part)
+                os.replace(part, MODEL_PATH)
 
-    return _processor, _model
+            opts = ort.SessionOptions()
+            opts.intra_op_num_threads = 1
+            opts.inter_op_num_threads = 1
+            opts.enable_cpu_mem_arena = False
+            opts.enable_mem_pattern = False
+            _session = ort.InferenceSession(
+                str(MODEL_PATH), sess_options=opts, providers=["CPUExecutionProvider"]
+            )
+    return _session
 
 
 def generate_depth_map(image_path: str, result_id: int) -> str:
@@ -37,51 +54,40 @@ def generate_depth_map(image_path: str, result_id: int) -> str:
 
     with Image.open(source_path) as original:
         image = original.convert("RGB")
-        original_width, original_height = image.size
+        image.thumbnail((800, 800), Image.Resampling.LANCZOS)
+    out_w, out_h = image.size
 
-        # Limit inference size to reduce CPU memory use.
-        image.thumbnail((1024, 1024), Image.Resampling.LANCZOS)
+    resized = image.resize((INPUT_SIZE, INPUT_SIZE), Image.Resampling.BICUBIC)
+    x = np.asarray(resized, dtype=np.float32) / 255.0
+    x = (x - MEAN) / STD
+    x = x.transpose(2, 0, 1)[None].astype(np.float32)
 
-    processor, model = load_model()
-
-    inputs = processor(images=image, return_tensors="pt")
-    inputs = {
-        key: value.to(_device)
-        for key, value in inputs.items()
-    }
-
-    with torch.inference_mode():
-        outputs = model(**inputs)
-        predicted_depth = outputs.predicted_depth
-
-        depth = torch.nn.functional.interpolate(
-            predicted_depth.unsqueeze(1),
-            size=(original_height, original_width),
-            mode="bicubic",
-            align_corners=False,
-        ).squeeze().cpu().numpy()
+    session = _get_session()
+    raw = session.run(None, {session.get_inputs()[0].name: x})[0]
+    depth = np.squeeze(raw).astype(np.float32)
 
     if not np.isfinite(depth).all():
         raise ValueError("The AI model produced invalid depth values.")
 
+    depth = np.asarray(
+        Image.fromarray(depth, mode="F").resize((out_w, out_h), Image.Resampling.BICUBIC),
+        dtype=np.float32,
+    )
+
     low = float(np.percentile(depth, 2))
     high = float(np.percentile(depth, 98))
-
     if high <= low:
         raise ValueError("The AI model could not estimate useful depth variation.")
 
     normalized = np.clip((depth - low) / (high - low), 0.0, 1.0)
 
-        # Smooth the depth to remove the crumpled-paper noise (Pillow only)
+    # Smooth the depth to remove the crumpled-paper noise (Pillow only)
     depth_img = Image.fromarray((normalized * 255).astype(np.uint8))
     depth_img = depth_img.filter(ImageFilter.MedianFilter(size=5))
-    blur_radius = max(2.0, max(original_width, original_height) / 300)
+    blur_radius = max(2.0, max(out_w, out_h) / 300)
     depth_img = depth_img.filter(ImageFilter.GaussianBlur(radius=blur_radius))
 
-    # Save a grayscale relative-depth map for the 3D viewer.
-    depth_pixels = np.array(depth_img)
-
     output_path = OUTPUT_DIR / f"depth_{result_id}.png"
-    Image.fromarray(depth_pixels).save(output_path)
+    depth_img.save(output_path)
 
     return str(output_path)
